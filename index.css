@@ -910,3 +910,23 @@ body.slideshow-active #viewer-watermark { display: none; }
     font-weight: 500;
     margin-top: 8px;
 }
+
+#pairing_panel {
+    text-align: center;
+}
+
+#pairing_panel h1 {
+    font-size: 1.4rem;
+    margin: 0 0 12px;
+}
+
+#pairing_qr {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+}
+
+#pairing_status {
+    margin: 12px 0 0;
+    line-height: 1.5;
+}

@@ -67,6 +67,10 @@ function applyTransitionEffect(element, transitionType) {
 }
 
 const SERVER_URL = "https://screenpilot.bigburry.com/api/Mirror";
+const DEMO_MIRROR_ID = "demo_screen_mock_id";
+const MIRROR_ID_PATTERN = /^[a-f0-9]{24}$/i;
+const SAVED_MIRROR_KEY = "mirror_saved_id";
+const PAIRING_SESSION_KEY = "screenpilot_pairing_session";
 const MQTT_BROKER_URL = window.MIRRORLINK_MQTT_URL || "wss://screenpilot.bigburry.com/mqtt";
 let mirrorMqttClient = null;
 
@@ -258,13 +262,14 @@ function showStandbyScreen() {
         startBanner.innerHTML = `
             <div class="ready-badge" style="border-color: rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.1); color: #60a5fa;">
                 <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;"></span>
-                <span>Connected to <strong>${savedMirrorName || "Mirror"}</strong></span>
+                <span>Connected to <strong>Mirror</strong></span>
             </div>
             <div class="viewer-standby-copy">
                 <p class="viewer-reason-title">No active media assigned</p>
                 <p>In the ScreenPilot control panel, add media to this mirror or re-enable a disabled playlist item. Playback starts automatically when active media is available.</p>
             </div>
         `;
+        startBanner.querySelector("strong").textContent = savedMirrorName || "Mirror";
         startBanner.style.display = "block";
     }
 }
@@ -299,118 +304,113 @@ function showMirrorInactiveScreen() {
     startBanner.style.display = "block";
 }
 
-function showLoginDialog() {
-    hideViewerLoading();
-    releaseMediaResources();
-    isSlideshowActive = false;
-    document.body.classList.remove("slideshow-active");
-
-    const loginContainer = document.getElementById("login_container");
-    const loadingText = document.getElementById("loadingText");
-    const startBanner = document.getElementById("startBanner");
-    const loading_button = document.getElementById("loading_button");
-    const login_button = document.getElementById("login_button");
-    const slideshowContainer = document.getElementById("slideshowContainer");
-
-    if (slideshowContainer) slideshowContainer.style.display = "none";
-    if (loginContainer) loginContainer.style.display = "flex";
-    if (loadingText) loadingText.style.display = "block";
-    if (startBanner) startBanner.style.display = "none";
-    if (loading_button) loading_button.style.display = "none";
-    if (login_button) login_button.style.display = "flex";
-
-    const mInput = document.getElementById("mirror_name");
-    if (mInput) {
-        mInput.value = "";
-        mInput.focus();
-    }
+function viewerRequest(payload) {
+    return fetch(SERVER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
 }
 
-// Auto-connect when mirror_name is present in URL, otherwise show login dialog
-function initAutoConnect() {
+function startViewerConnection(mirrorId) {
+    document.getElementById("pairing_panel").hidden = true;
+    showViewerLoading(DEFAULT_LOADING_TEXT);
+    connectMirrorMQTT(mirrorId);
+}
+
+function saveMirrorId(mirrorId) {
     try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const queryMirrorName = urlParams.get("mirror_name") || urlParams.get("name");
+        localStorage.setItem(SAVED_MIRROR_KEY, mirrorId);
+    } catch (err) { }
+}
 
-        if (queryMirrorName && queryMirrorName.trim() !== "") {
-            const cleanName = queryMirrorName.trim();
-            console.log("Auto-connecting to mirror from URL parameter:", cleanName);
-            const mInput = document.getElementById("mirror_name");
-            if (mInput) mInput.value = cleanName;
+async function showPairingCode() {
+    hideViewerLoading();
+    document.getElementById("login_container").style.display = "flex";
+    document.getElementById("loadingText").style.display = "block";
+    document.getElementById("startBanner").style.display = "none";
+    document.getElementById("error").textContent = "";
+    const panel = document.getElementById("pairing_panel");
+    const qr = document.getElementById("pairing_qr");
+    const status = document.getElementById("pairing_status");
+    panel.hidden = false;
+    qr.hidden = true;
+    status.textContent = "Preparing a pairing code…";
 
-            showViewerLoading(DEFAULT_LOADING_TEXT);
+    try {
+        let previous = {};
+        try {
+            previous = JSON.parse(sessionStorage.getItem(PAIRING_SESSION_KEY)) || {};
+        } catch (err) { }
+        const response = await viewerRequest({
+            service: "StartPairing",
+            previous_code: previous.code,
+            previous_key: previous.viewer_key
+        });
+        if (!response.ok) throw new Error("Could not create a pairing code.");
 
-            const loading_button = document.getElementById("loading_button");
-            const login_button = document.getElementById("login_button");
-            if (loading_button) loading_button.style.display = "flex";
-            if (login_button) login_button.style.display = "none";
-            updateSyncProgress(`Connecting to ${cleanName}...`);
-
-            // Start immediately
-            Login();
-        } else {
-            console.log("No mirror_name in URL. Presenting mirror name dialog.");
-            hideViewerLoading();
-            showLoginDialog();
+        const { code, viewer_key } = await response.json();
+        try {
+            sessionStorage.setItem(PAIRING_SESSION_KEY, JSON.stringify({ code, viewer_key }));
+        } catch (err) { }
+        // The pairing payload is ASCII. Pass bytes for older TV browsers without TextEncoder.
+        const payload = "screenpilot-pair:" + code;
+        const bytes = new Uint8Array(payload.length);
+        for (let index = 0; index < payload.length; index++) {
+            bytes[index] = payload.charCodeAt(index);
         }
-    } catch (e) {
-        console.warn("Auto-connect notice:", e);
-        showLoginDialog();
+        await window.ScreenPilotQRCode.toCanvas(qr, [{ data: bytes, mode: "byte" }], { width: 260 });
+        qr.hidden = false;
+        status.textContent = "In ScreenPilot, open Screen Setup, select a screen, and choose Pair TV.";
+
+        while (true) {
+            const check = await viewerRequest({ service: "PairingStatus", code, viewer_key }).catch(() => null);
+            if (check && check.status >= 400 && check.status < 500) break;
+            if (check && check.ok) {
+                const { mirror_id } = await check.json();
+                if (MIRROR_ID_PATTERN.test(mirror_id)) {
+                    saveMirrorId(mirror_id);
+                    startViewerConnection(mirror_id);
+                    return;
+                }
+            }
+            await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+        setTimeout(showPairingCode, 0);
+    } catch (err) {
+        qr.hidden = true;
+        status.textContent = "Could not reach ScreenPilot. Retrying…";
+        setTimeout(showPairingCode, 5000);
     }
 }
 
-if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initAutoConnect);
-} else {
-    initAutoConnect();
-}
-
-function Login(e) {
-    console.log("Connecting mirror stream by name...");
-    if (e) {
-        if (e.preventDefault) e.preventDefault();
-        enterFullscreen();
-    }
-
-    const mirrorNameInput = document.getElementById("mirror_name");
-    const mirrorName = mirrorNameInput ? mirrorNameInput.value.trim() : "";
-    const errorText = document.getElementById("error");
-    const loading_button = document.getElementById("loading_button");
-    const login_button = document.getElementById("login_button");
-
-    if (!mirrorName) {
-        console.warn("Mirror Name is required.");
-        if (errorText) {
-            errorText.innerText = "Please enter a valid Mirror Name.";
-            errorText.style.display = "block";
-        }
-        if (loading_button) loading_button.style.display = "none";
-        if (login_button) login_button.style.display = "flex";
+function initAutoConnect() {
+    const url = new URL(window.location.href);
+    const linkedId = url.searchParams.get("mirror_id");
+    if (linkedId === DEMO_MIRROR_ID || MIRROR_ID_PATTERN.test(linkedId)) {
+        startViewerConnection(linkedId);
         return;
     }
-
-    if (loading_button) loading_button.style.display = "flex";
-    if (login_button) login_button.style.display = "none";
-    updateSyncProgress(`Connecting to ${mirrorName}...`);
-    showViewerLoading(DEFAULT_LOADING_TEXT);
-
-    savedMirrorName = mirrorName;
+    let storedId;
     try {
-        localStorage.setItem("mirror_saved_name", mirrorName);
+        storedId = localStorage.getItem(SAVED_MIRROR_KEY);
     } catch (err) { }
-
-    connectMirrorMQTT(mirrorName);
+    if (MIRROR_ID_PATTERN.test(storedId)) {
+        startViewerConnection(storedId);
+    } else {
+        showPairingCode();
+    }
 }
+
+document.addEventListener("DOMContentLoaded", initAutoConnect, { once: true });
 
 // =========================================================================
 // Real-Time Server-Driven Conductor: MQTT topic subscription.
 // The server owns the playback clock and publishes each content trigger.
 // =========================================================================
-function connectMirrorMQTT(mirrorName) {
+function connectMirrorMQTT(mirrorId) {
     if (mirrorMqttClient) { try { mirrorMqttClient.end(true); } catch (e) { } }
     const errorText = document.getElementById("error");
-    const loading_button = document.getElementById("loading_button");
-    const login_button = document.getElementById("login_button");
     let mqttConnected = false;
     const subscribeMirror = () => {
         if (mqttConnected && savedMirrorId && mirrorMqttClient) {
@@ -440,6 +440,7 @@ function connectMirrorMQTT(mirrorName) {
                 } else if (message.event === "init") {
                     currentEligibilityCode = null;
                     rawContents = (data.data || []).filter(item => item && item.content_url && item.is_active !== false);
+                    if (data.mirror_name) savedMirrorName = data.mirror_name;
                     if (data.transitions) mirrorTransitions = data.transitions;
                     if (data.photo_duration) mirrorPhotoDuration = Number(data.photo_duration);
                     if (data.active_content_index !== undefined) currentIndex = initialServerIndex = Number(data.active_content_index);
@@ -502,7 +503,7 @@ function connectMirrorMQTT(mirrorName) {
     // Resolve the mirror and load its initial content independently of MQTT.
     // This keeps the screen useful during broker reconnects and with older servers.
     // Built-in instant support for public demo mirror (no sign-in needed, test on any screen)
-    if (mirrorName && mirrorName.trim().toLowerCase() === "demo") {
+    if (mirrorId === DEMO_MIRROR_ID) {
         const demoData = {
             status_text: "ok",
             status_code: 200,
@@ -540,8 +541,7 @@ function connectMirrorMQTT(mirrorName) {
         };
         currentEligibilityCode = null;
         if (errorText) errorText.style.display = "none";
-        if (loading_button) loading_button.style.display = "none";
-        if (login_button) login_button.style.display = "flex";
+        savedMirrorName = demoData.mirror_name;
         savedMirrorId = demoData.mirror_id;
         subscribeMirror();
         updateSyncProgress("Loading demo display playlist...");
@@ -549,11 +549,7 @@ function connectMirrorMQTT(mirrorName) {
         return;
     }
 
-    fetch(SERVER_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ service: "login", mirror_name: mirrorName })
-    }).then(async res => {
+    viewerRequest({ service: "login", mirror_id: mirrorId }).then(async res => {
         const data = await res.json();
         if (!res.ok || (Number(data.status_code) >= 400)) {
             const error = new Error(data.status_text || (res.status === 402
@@ -567,9 +563,9 @@ function connectMirrorMQTT(mirrorName) {
     }).then(data => {
         currentEligibilityCode = null;
         if (errorText) errorText.style.display = "none";
-        if (loading_button) loading_button.style.display = "none";
-        if (login_button) login_button.style.display = "flex";
-        savedMirrorId = data.mirror_id || "";
+        savedMirrorId = data.mirror_id;
+        savedMirrorName = data.mirror_name;
+        saveMirrorId(savedMirrorId);
         subscribeMirror();
         if (data.photo_duration) mirrorPhotoDuration = Number(data.photo_duration);
         if (data.transitions) mirrorTransitions = data.transitions;
@@ -587,9 +583,28 @@ function connectMirrorMQTT(mirrorName) {
         }
     }).catch(err => {
         console.error("[MirrorSync] Mirror login failed:", err);
+        if (err.status === 404) {
+            if (mirrorMqttClient) mirrorMqttClient.end(true);
+            savedMirrorId = "";
+            try {
+                if (localStorage.getItem(SAVED_MIRROR_KEY) === mirrorId) {
+                    localStorage.removeItem(SAVED_MIRROR_KEY);
+                }
+            } catch (error) { }
+            const url = new URL(window.location.href);
+            if (url.searchParams.get("mirror_id") === mirrorId) {
+                url.searchParams.delete("mirror_id");
+                window.history.replaceState(null, "", url.href);
+            }
+            showPairingCode();
+            return;
+        }
         if (err.data && err.data.mirror_id) {
             savedMirrorId = err.data.mirror_id;
+            saveMirrorId(savedMirrorId);
             subscribeMirror();
+        } else {
+            setTimeout(() => startViewerConnection(mirrorId), 5000);
         }
         if (errorText) {
             if (err.status === 402) {
@@ -620,8 +635,6 @@ function connectMirrorMQTT(mirrorName) {
             }
             errorText.style.display = "block";
         }
-        if (loading_button) loading_button.style.display = "none";
-        if (login_button) login_button.style.display = "flex";
         const loginContainer = document.getElementById("login_container");
         const loginForm = document.getElementById("loadingText");
         if (loginContainer) loginContainer.style.display = "flex";
@@ -644,7 +657,7 @@ function reloadMirrorContents(incomingContents) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                mirror_name: savedMirrorName,
+                mirror_id: savedMirrorId,
                 service: "login"
             })
         })
@@ -1082,7 +1095,7 @@ document.addEventListener("keydown", (e) => {
             e.preventDefault();
             const targetState = isPaused ? "playing" : "paused";
             setPlaybackState(targetState);
-            const req = { service: "PlaybackControl", action: targetState, mirror_name: savedMirrorName };
+            const req = { service: "PlaybackControl", action: targetState, mirror_id: savedMirrorId };
             fetch(SERVER_URL, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -1130,8 +1143,7 @@ setInterval(() => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             service: "CheckMirrorUpdate",
-            mirror_id: savedMirrorId,
-            mirror_name: savedMirrorName
+            mirror_id: savedMirrorId
         })
     })
     .then(r => r.json())
