@@ -9,7 +9,7 @@ let streamStartupTimer = null;
 let streamRetryAt = 0;
 let connectionGeneration = 0;
 
-const DEFAULT_LOADING_TEXT = "Connecting to the live stream…";
+const DEFAULT_LOADING_TEXT = "Hold On we are connecting this screen";
 
 function showViewerLoading(title, subtitle) {
     const el = document.getElementById("viewer_loading_screen");
@@ -62,8 +62,7 @@ function getSlideshowVideo() {
             vid.playsInline = true;
             vid.setAttribute("playsinline", "");
             vid.setAttribute("webkit-playsinline", "");
-            vid.preload = "metadata";
-            vid.setAttribute("preload", "metadata");
+            vid.preload = "auto";
             vid.style.display = "none";
             container.appendChild(vid);
         }
@@ -321,23 +320,35 @@ function applyLiveStream(stream, playbackState) {
     };
     video.onwaiting = watchBuffering;
     video.onerror = reconnect;
-    video.onloadedmetadata = () => {
-        if (liveStreamUrl !== stream.url || isPaused) return;
+    let startingPlayback = false;
+    function startPlayback() {
+        if (liveStreamUrl !== stream.url || isPaused || startingPlayback || !video.paused) return;
+        startingPlayback = true;
         const play = video.play();
-        if (play) play.catch(error => {
-            if (error.name !== "AbortError" && !isPaused) reconnect();
-        });
-    };
+        if (play) {
+            play.then(() => { startingPlayback = false; }, error => {
+                startingPlayback = false;
+                if (error.name !== "AbortError" && !isPaused) reconnect();
+            });
+        } else {
+            startingPlayback = false;
+        }
+    }
+    video.onloadedmetadata = startPlayback;
     isPaused = playbackState === "paused";
     video.autoplay = !isPaused;
     if (nativeHls) {
         video.src = stream.url;
+        startPlayback();
     } else {
         browserHlsPlayer = new window.Hls();
+        browserHlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
         browserHlsPlayer.on(window.Hls.Events.ERROR, (_event, data) => {
             if (data.fatal) reconnect();
         });
-        browserHlsPlayer.loadSource(stream.url);
+        browserHlsPlayer.on(window.Hls.Events.MEDIA_ATTACHED, () => {
+            if (liveStreamUrl === stream.url) browserHlsPlayer.loadSource(stream.url);
+        });
         browserHlsPlayer.attachMedia(video);
     }
     setPlaybackState(playbackState || "playing");
@@ -357,6 +368,7 @@ function startViewerConnection(mirrorId) {
     showViewerLoading(DEFAULT_LOADING_TEXT);
 
     const refresh = async (initial) => {
+        let refreshDelay = 5000;
         try {
             const response = await viewerRequest({ service: initial ? "login" : "GetLiveStream", mirror_id: mirrorId });
             if (generation !== connectionGeneration) return;
@@ -366,6 +378,7 @@ function startViewerConnection(mirrorId) {
                 savedMirrorName = data.mirror_name || savedMirrorName;
                 saveMirrorId(mirrorId);
                 applyLiveStream(data.stream, data.playback_state);
+                if (data.stream && data.stream.state === "preparing" && !data.stream.url) refreshDelay = 1500;
             } else if (response.status === 402) {
                 showSubscriptionInactiveScreen();
             } else if (response.status === 423) {
@@ -390,7 +403,7 @@ function startViewerConnection(mirrorId) {
                 showStandbyScreen("Waiting for the streaming server", "The display will retry automatically.");
             }
         }
-        if (generation === connectionGeneration) streamPollTimer = setTimeout(() => refresh(false), 5000);
+        if (generation === connectionGeneration) streamPollTimer = setTimeout(() => refresh(false), refreshDelay);
     };
     refresh(true);
 }

@@ -34,15 +34,18 @@
     <!-- Premium White Loading Screen with Smooth Circle Spinner -->
     <div id="viewer_loading_screen" class="viewer-loading-screen">
         <div class="viewer-loading-content">
-            <div class="viewer-circle-spinner"></div>
-            <p id="viewer_loading_title" class="viewer-loading-title">Downloading Latest Contents and syncing . please wait ...</p>
+            <div class="brand-logo-wrap">
+                <img src="logo.png" alt="ScreenPilot" class="brand-logo" />
+            </div>
+            <div class="viewer-circle-spinner" aria-hidden="true"></div>
+            <p id="viewer_loading_title" class="viewer-loading-title">Hold On we are connecting this screen</p>
             <p id="viewer_loading_sub" class="viewer-loading-sub" style="display: none;"></p>
         </div>
     </div>
 
-    <!-- Full-screen presentation container for active images and videos -->
+    <!-- Full-screen live player -->
     <div id="slideshowContainer" onclick="enterFullscreen()">
-        <video id="slideshowVideo" muted playsinline webkit-playsinline preload="metadata"
+        <video id="slideshowVideo" muted playsinline webkit-playsinline preload="auto"
             style="display: none;"></video>
     </div>
 
@@ -88,9 +91,6 @@
                 </section>
             </div>
 
-            <!-- Download Status text for JS backward compatibility -->
-            <p style="display: none;" id="downloding"></p>
-
             <div class="footer-meta">
                 <span>Managed securely via ScreenPilot Cloud</span>
             </div>
@@ -103,7 +103,7 @@
 
     <script src="qrcode.min.js"></script>
     <script src="hls.light.min.js"></script>
-    <script src="index.js?v=hls-only"></script>
+    <script src="index.js?v=live-connection"></script>
     <script>
         // Observe error div text changes to toggle visibility cleanly
         const errEl = document.getElementById('error');
