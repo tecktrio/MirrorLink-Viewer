@@ -1,21 +1,15 @@
-let currentIndex = 0;
-let initialServerIndex = 0;
 let savedMirrorName = "";
 let savedMirrorId = "";
-let slideshowTimer = null;
 let isSlideshowActive = false;
-let isReloading = false;
 let isPaused = false;
-let currentEligibilityCode = null;
-let rawContents = [];
-let lastKnownTimestamp = 0;
-let lastKnownSyncTimestamp = 0;
-let pollTimeout = null;
-let mirrorPhotoDuration = 5;
-let mirrorTransitions = [];
-let previousContentId = null;
+let liveStreamUrl = null;
+let browserHlsPlayer = null;
+let streamPollTimer = null;
+let streamStartupTimer = null;
+let streamRetryAt = 0;
+let connectionGeneration = 0;
 
-const DEFAULT_LOADING_TEXT = "Downloading Latest Contents and syncing . please wait ...";
+const DEFAULT_LOADING_TEXT = "Connecting to the live stream…";
 
 function showViewerLoading(title, subtitle) {
     const el = document.getElementById("viewer_loading_screen");
@@ -49,46 +43,11 @@ function hideViewerLoading() {
     }, 450);
 }
 
-const ALL_TRANSITIONS = ["fade", "slide", "zoom", "wipe", "flip", "neon", "rainbow", "amber"];
-const ALL_TRANSITION_CLASSES = ALL_TRANSITIONS.map(t => `sp-transition-${t}`);
-
-function applyTransitionEffect(element, transitionType) {
-    if (!element) return;
-    element.classList.remove(...ALL_TRANSITION_CLASSES);
-    if (transitionType && transitionType !== "none" && ALL_TRANSITIONS.includes(transitionType)) {
-        void element.offsetWidth; // Force DOM reflow to trigger CSS keyframe animation
-        element.classList.add(`sp-transition-${transitionType}`);
-        setTimeout(() => {
-            if (element) {
-                element.classList.remove(`sp-transition-${transitionType}`);
-            }
-        }, 650);
-    }
-}
-
 const SERVER_URL = "https://screenpilot.bigburry.com/api/Mirror";
 const DEMO_MIRROR_ID = "demo_screen_mock_id";
 const MIRROR_ID_PATTERN = /^[a-f0-9]{24}$/i;
 const SAVED_MIRROR_KEY = "mirror_saved_id";
 const PAIRING_SESSION_KEY = "screenpilot_pairing_session";
-const MQTT_BROKER_URL = window.MIRRORLINK_MQTT_URL || "wss://screenpilot.bigburry.com/mqtt";
-let mirrorMqttClient = null;
-
-// Low-RAM Smart TV Architecture: Single Reusable DOM Elements
-function getSlideshowImage() {
-    let img = document.getElementById("slideshowImage");
-    if (!img) {
-        const container = document.getElementById("slideshowContainer");
-        if (container) {
-            img = document.createElement("img");
-            img.id = "slideshowImage";
-            img.style.display = "none";
-            container.appendChild(img);
-        }
-    }
-    return img;
-}
-
 function getSlideshowVideo() {
     let vid = document.getElementById("slideshowVideo");
     if (!vid) {
@@ -115,11 +74,6 @@ function getSlideshowVideo() {
 // Critical for Smart TVs: Force release of hardware video decoder & GPU bitmap memory
 function releaseMediaResources() {
     pauseKeepAwakeMedia();
-    if (slideshowTimer) {
-        clearTimeout(slideshowTimer);
-        slideshowTimer = null;
-    }
-
     const vidEl = getSlideshowVideo();
     if (vidEl) {
         try {
@@ -132,22 +86,6 @@ function releaseMediaResources() {
         vidEl.style.display = "none";
     }
 
-    const imgEl = getSlideshowImage();
-    if (imgEl) {
-        try {
-            imgEl.onload = null;
-            imgEl.onerror = null;
-            imgEl.removeAttribute("src"); // Releases GPU bitmap memory
-        } catch (e) { }
-        imgEl.style.display = "none";
-    }
-}
-
-function updateSyncProgress(msg) {
-    const syncStatusText = document.getElementById("sync_status_text");
-    if (syncStatusText) {
-        syncStatusText.textContent = msg;
-    }
 }
 
 // ==========================================
@@ -244,9 +182,9 @@ function enableKeepAwake() {
     }
 }
 
-function showStandbyScreen() {
+function showStandbyScreen(title = "No media scheduled", detail = "Playback starts when scheduled media is ready.") {
     hideViewerLoading();
-    releaseMediaResources();
+    stopLiveStream();
     isSlideshowActive = false;
     document.body.classList.remove("slideshow-active");
 
@@ -265,11 +203,13 @@ function showStandbyScreen() {
                 <span>Connected to <strong>Mirror</strong></span>
             </div>
             <div class="viewer-standby-copy">
-                <p class="viewer-reason-title">No active media assigned</p>
-                <p>In the ScreenPilot control panel, add media to this mirror or re-enable a disabled playlist item. Playback starts automatically when active media is available.</p>
+                <p class="viewer-reason-title"></p>
+                <p class="viewer-reason-detail"></p>
             </div>
         `;
         startBanner.querySelector("strong").textContent = savedMirrorName || "Mirror";
+        startBanner.querySelector(".viewer-reason-title").textContent = title;
+        startBanner.querySelector(".viewer-reason-detail").textContent = detail;
         startBanner.style.display = "block";
     }
 }
@@ -312,10 +252,147 @@ function viewerRequest(payload) {
     });
 }
 
+function stopLiveStream() {
+    clearTimeout(streamStartupTimer);
+    streamStartupTimer = null;
+    if (!liveStreamUrl) return;
+    liveStreamUrl = null;
+    const indicator = document.getElementById("mirror-pause-indicator");
+    if (indicator) indicator.remove();
+    const video = getSlideshowVideo();
+    video.onplaying = null;
+    video.onloadeddata = null;
+    video.onloadedmetadata = null;
+    video.onwaiting = null;
+    video.onerror = null;
+    if (browserHlsPlayer) {
+        browserHlsPlayer.destroy();
+        browserHlsPlayer = null;
+    }
+    releaseMediaResources();
+}
+
+function applyLiveStream(stream, playbackState) {
+    if (!stream || !stream.url) {
+        if (stream && stream.state === "empty") showStandbyScreen();
+        else if (stream && stream.state === "preparing") showStandbyScreen("Preparing the live stream", "Playback starts automatically when the feed is ready.");
+        else if (stream && stream.state === "error") showStandbyScreen("Live stream unavailable", "The server will retry the current timeline.");
+        else showStandbyScreen("Waiting for the streaming worker", "The display will connect when the server publishes a feed.");
+        return;
+    }
+    if (Date.now() < streamRetryAt) return;
+
+    const video = getSlideshowVideo();
+    if (!video) return;
+    const nativeHls = video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("application/x-mpegURL");
+    if (!nativeHls && !(window.Hls && window.Hls.isSupported())) {
+        showStandbyScreen("Live streaming unsupported", "Open this screen in a browser that supports HLS.");
+        return;
+    }
+    if (liveStreamUrl === stream.url) {
+        if (isPaused !== (playbackState === "paused")) setPlaybackState(playbackState);
+        return true;
+    }
+
+    stopLiveStream();
+    releaseMediaResources();
+    liveStreamUrl = stream.url;
+    isSlideshowActive = true;
+    document.body.classList.add("slideshow-active", "hide-cursor");
+    document.getElementById("login_container").style.display = "none";
+    document.getElementById("slideshowContainer").style.display = "flex";
+    video.style.display = "block";
+    requestScreenWakeLock();
+
+    function reconnect() {
+        if (liveStreamUrl !== stream.url) return;
+        streamRetryAt = Date.now() + 5000;
+        showStandbyScreen("Reconnecting to the live stream", "The display will retry automatically.");
+    }
+
+    function watchBuffering() {
+        if (!isPaused && streamStartupTimer === null) streamStartupTimer = setTimeout(reconnect, 20000);
+    }
+
+    video.onplaying = () => {
+        clearTimeout(streamStartupTimer);
+        streamStartupTimer = null;
+        hideViewerLoading();
+    };
+    video.onwaiting = watchBuffering;
+    video.onerror = reconnect;
+    video.onloadedmetadata = () => {
+        if (liveStreamUrl !== stream.url || isPaused) return;
+        const play = video.play();
+        if (play) play.catch(error => {
+            if (error.name !== "AbortError" && !isPaused) reconnect();
+        });
+    };
+    isPaused = playbackState === "paused";
+    video.autoplay = !isPaused;
+    if (nativeHls) {
+        video.src = stream.url;
+    } else {
+        browserHlsPlayer = new window.Hls();
+        browserHlsPlayer.on(window.Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) reconnect();
+        });
+        browserHlsPlayer.loadSource(stream.url);
+        browserHlsPlayer.attachMedia(video);
+    }
+    setPlaybackState(playbackState || "playing");
+    if (isPaused) hideViewerLoading();
+    else watchBuffering();
+    return true;
+}
+
 function startViewerConnection(mirrorId) {
+    const generation = ++connectionGeneration;
+    clearTimeout(streamPollTimer);
+    stopLiveStream();
+    streamRetryAt = 0;
+    savedMirrorId = mirrorId;
+    savedMirrorName = "";
     document.getElementById("pairing_panel").hidden = true;
     showViewerLoading(DEFAULT_LOADING_TEXT);
-    connectMirrorMQTT(mirrorId);
+
+    const refresh = async (initial) => {
+        try {
+            const response = await viewerRequest({ service: initial ? "login" : "GetLiveStream", mirror_id: mirrorId });
+            if (generation !== connectionGeneration) return;
+            if (response.ok) {
+                const data = await response.json();
+                if (generation !== connectionGeneration) return;
+                savedMirrorName = data.mirror_name || savedMirrorName;
+                saveMirrorId(mirrorId);
+                applyLiveStream(data.stream, data.playback_state);
+            } else if (response.status === 402) {
+                showSubscriptionInactiveScreen();
+            } else if (response.status === 423) {
+                showMirrorInactiveScreen();
+            } else if (response.status === 410) {
+                showStandbyScreen("Live stream unavailable", "This screen does not have an HLS feed.");
+                return;
+            } else if (response.status === 404) {
+                stopLiveStream();
+                savedMirrorId = "";
+                try { localStorage.removeItem(SAVED_MIRROR_KEY); } catch (error) {}
+                const url = new URL(window.location.href);
+                url.searchParams.delete("mirror_id");
+                window.history.replaceState(null, "", url.href);
+                showPairingCode();
+                return;
+            } else if (!liveStreamUrl) {
+                showStandbyScreen("Waiting for the streaming server", "The display will retry automatically.");
+            }
+        } catch (error) {
+            if (generation === connectionGeneration && !liveStreamUrl) {
+                showStandbyScreen("Waiting for the streaming server", "The display will retry automatically.");
+            }
+        }
+        if (generation === connectionGeneration) streamPollTimer = setTimeout(() => refresh(false), 5000);
+    };
+    refresh(true);
 }
 
 function saveMirrorId(mirrorId) {
@@ -404,291 +481,6 @@ function initAutoConnect() {
 
 document.addEventListener("DOMContentLoaded", initAutoConnect, { once: true });
 
-// =========================================================================
-// Real-Time Server-Driven Conductor: MQTT topic subscription.
-// The server owns the playback clock and publishes each content trigger.
-// =========================================================================
-function connectMirrorMQTT(mirrorId) {
-    if (mirrorMqttClient) { try { mirrorMqttClient.end(true); } catch (e) { } }
-    const errorText = document.getElementById("error");
-    let mqttConnected = false;
-    const subscribeMirror = () => {
-        if (mqttConnected && savedMirrorId && mirrorMqttClient) {
-            mirrorMqttClient.subscribe(`mirror/${savedMirrorId}`, { qos: 1 });
-        }
-    };
-    try {
-        mirrorMqttClient = window.mqtt.connect(MQTT_BROKER_URL, {
-            ...(window.MIRRORLINK_MQTT_OPTIONS || {}),
-            reconnectPeriod: 3000,
-            connectTimeout: 10000
-        });
-        mirrorMqttClient.on("connect", () => {
-            mqttConnected = true;
-            subscribeMirror();
-        });
-        mirrorMqttClient.on("message", (_topic, payload) => {
-            try {
-                const message = JSON.parse(payload.toString());
-                const data = message.data || {};
-                if (message.event === "eligibility_status") {
-                    const statusCode = Number(data.status_code);
-                    if (currentEligibilityCode === statusCode) return;
-                    currentEligibilityCode = statusCode;
-                    if (statusCode === 600) showMirrorInactiveScreen();
-                    else showSubscriptionInactiveScreen();
-                } else if (message.event === "init") {
-                    currentEligibilityCode = null;
-                    rawContents = (data.data || []).filter(item => item && item.content_url && item.is_active !== false);
-                    if (data.mirror_name) savedMirrorName = data.mirror_name;
-                    if (data.transitions) mirrorTransitions = data.transitions;
-                    if (data.photo_duration) mirrorPhotoDuration = Number(data.photo_duration);
-                    if (data.active_content_index !== undefined) currentIndex = initialServerIndex = Number(data.active_content_index);
-                    const errorText = document.getElementById("error");
-                    if (errorText) errorText.style.display = "none";
-                    if (rawContents.length) {
-                        const initialIndex = Number(data.active_content_index);
-                        currentIndex = initialServerIndex = Number.isInteger(initialIndex) && initialIndex >= 0
-                            ? initialIndex % rawContents.length
-                            : 0;
-                        if (!isSlideshowActive) startSlideshow();
-                        if (data.playback_state) setPlaybackState(data.playback_state);
-                    } else {
-                        showStandbyScreen();
-                    }
-                } else if (message.event === "slide_change") {
-                    if (slideshowTimer) {
-                        clearTimeout(slideshowTimer);
-                        slideshowTimer = null;
-                    }
-                    currentEligibilityCode = null;
-                    const startBanner = document.getElementById("startBanner");
-                    if (startBanner) startBanner.style.display = "none";
-                    let item = data.content_id && rawContents.find(c => String(c._id || c.id) === String(data.content_id));
-                    if (!item && data.content) {
-                        item = { ...data.content, _id: data.content._id || data.content_id };
-                    }
-                    if (!item && data.content_url) item = { ...data, _id: data.content_id };
-                    if (item) {
-                        const existingIndex = rawContents.findIndex(c => String(c._id || c.id) === String(item._id || item.id));
-                        if (existingIndex >= 0) {
-                            rawContents[existingIndex] = { ...rawContents[existingIndex], ...item };
-                        } else {
-                            const insertionIndex = Number.isInteger(Number(data.index))
-                                ? Math.max(0, Math.min(Number(data.index), rawContents.length))
-                                : rawContents.length;
-                            rawContents.splice(insertionIndex, 0, item);
-                        }
-                        currentIndex = initialServerIndex = rawContents.indexOf(item);
-                        if (currentIndex < 0) {
-                            currentIndex = initialServerIndex = existingIndex;
-                        }
-                        if (!isSlideshowActive) startSlideshow(); else showCurrentFile(false);
-                        if (isPaused) setPlaybackState("playing");
-                    }
-                } else if (message.event === "playback_control") setPlaybackState(data.action);
-                else if (message.event === "ReloadContents" || message.event === "update_playlist") {
-                    if (data.transitions) mirrorTransitions = data.transitions;
-                    reloadMirrorContents(data.data);
-                }
-                else if (message.event === "update_transitions") {
-                    mirrorTransitions = data.transitions || [];
-                }
-                else if (message.event === "standby") showStandbyScreen();
-            } catch (err) { console.error("[MirrorSync] MQTT event error:", err); }
-        });
-        mirrorMqttClient.on("error", err => console.warn("[MirrorSync] MQTT connection error:", err));
-    } catch (err) { console.error("[MirrorSync] Failed to initialize MQTT:", err); }
-
-    // Resolve the mirror and load its initial content independently of MQTT.
-    // This keeps the screen useful during broker reconnects and with older servers.
-    // Built-in instant support for public demo mirror (no sign-in needed, test on any screen)
-    if (mirrorId === DEMO_MIRROR_ID) {
-        const demoData = {
-            status_text: "ok",
-            status_code: 200,
-            mirror_id: "demo_screen_mock_id",
-            mirror_name: "demo",
-            photo_duration: 3,
-            active_content_index: 0,
-            playback_state: "playing",
-            data: [
-                {
-                    _id: "demo_content_vid_1",
-                    content_title: "Content 1",
-                    content_url: "https://screenpilot.bigburry.com/testvid1.mp4",
-                    content_format: "mp4",
-                    is_active: true,
-                    duration: 3
-                },
-                {
-                    _id: "demo_content_vid_2",
-                    content_title: "Content 2",
-                    content_url: "https://screenpilot.bigburry.com/testvid2.mp4",
-                    content_format: "mp4",
-                    is_active: true,
-                    duration: 3
-                },
-                {
-                    _id: "demo_content_vid_3",
-                    content_title: "Content 3",
-                    content_url: "https://screenpilot.bigburry.com/testvid3.mp4",
-                    content_format: "mp4",
-                    is_active: true,
-                    duration: 3
-                }
-            ]
-        };
-        currentEligibilityCode = null;
-        if (errorText) errorText.style.display = "none";
-        savedMirrorName = demoData.mirror_name;
-        savedMirrorId = demoData.mirror_id;
-        subscribeMirror();
-        updateSyncProgress("Loading demo display playlist...");
-        reloadMirrorContents(demoData);
-        return;
-    }
-
-    viewerRequest({ service: "login", mirror_id: mirrorId }).then(async res => {
-        const data = await res.json();
-        if (!res.ok || (Number(data.status_code) >= 400)) {
-            const error = new Error(data.status_text || (res.status === 402
-                ? "This mirror is in setup mode. Subscribe to activate live playback."
-                : "Unable to connect this mirror."));
-            error.status = Number(data.status_code) >= 400 ? Number(data.status_code) : res.status;
-            error.data = data;
-            throw error;
-        }
-        return data;
-    }).then(data => {
-        currentEligibilityCode = null;
-        if (errorText) errorText.style.display = "none";
-        savedMirrorId = data.mirror_id;
-        savedMirrorName = data.mirror_name;
-        saveMirrorId(savedMirrorId);
-        subscribeMirror();
-        if (data.photo_duration) mirrorPhotoDuration = Number(data.photo_duration);
-        if (data.transitions) mirrorTransitions = data.transitions;
-        isPaused = data.playback_state === "paused";
-        rawContents = (data.data || []).filter(item => item && item.content_url && item.is_active !== false);
-        if (rawContents.length) {
-            const initialIndex = Number(data.active_content_index);
-            currentIndex = initialServerIndex = Number.isInteger(initialIndex) && initialIndex >= 0
-                ? initialIndex % rawContents.length
-                : 0;
-            startSlideshow();
-            setPlaybackState(data.playback_state || "playing");
-        } else {
-            showStandbyScreen();
-        }
-    }).catch(err => {
-        console.error("[MirrorSync] Mirror login failed:", err);
-        if (err.status === 404) {
-            if (mirrorMqttClient) mirrorMqttClient.end(true);
-            savedMirrorId = "";
-            try {
-                if (localStorage.getItem(SAVED_MIRROR_KEY) === mirrorId) {
-                    localStorage.removeItem(SAVED_MIRROR_KEY);
-                }
-            } catch (error) { }
-            const url = new URL(window.location.href);
-            if (url.searchParams.get("mirror_id") === mirrorId) {
-                url.searchParams.delete("mirror_id");
-                window.history.replaceState(null, "", url.href);
-            }
-            showPairingCode();
-            return;
-        }
-        if (err.data && err.data.mirror_id) {
-            savedMirrorId = err.data.mirror_id;
-            saveMirrorId(savedMirrorId);
-            subscribeMirror();
-        } else {
-            setTimeout(() => startViewerConnection(mirrorId), 5000);
-        }
-        if (errorText) {
-            if (err.status === 402) {
-                errorText.classList.add("subscription-required");
-                errorText.classList.remove("mirror-inactive");
-                errorText.innerHTML = `
-                    <strong>Subscription not found or inactive</strong>
-                    <p>This display is in setup mode. Activate a ScreenPilot subscription to start streaming content.</p>
-                    <ol>
-                        <li>Open the ScreenPilot control panel and sign in to the account that owns this mirror.</li>
-                        <li>Choose <strong>Pricing</strong> and complete the subscription.</li>
-                        <li>Return here and reconnect the display.</li>
-                    </ol>
-                    <a href="https://screenpilot.bigburry.com/login?next=%2Fpricing" target="_blank" rel="noopener noreferrer">Open control panel and subscribe <span aria-hidden="true">↗</span></a>
-                `;
-            } else if (err.status === 423) {
-                errorText.classList.remove("subscription-required");
-                errorText.classList.add("mirror-inactive");
-                errorText.innerHTML = `
-                    <strong>This mirror is inactive</strong>
-                    <p>The display cannot receive content while it is inactive.</p>
-                    <ol><li>Sign in to the ScreenPilot control panel.</li><li>Ask the account administrator to reactivate this mirror.</li><li>Reconnect the display after it has been reactivated.</li></ol>
-                    <a href="https://screenpilot.bigburry.com/login?next=%2Fmanage_mirrors" target="_blank" rel="noopener noreferrer">Open control panel <span aria-hidden="true">↗</span></a>
-                `;
-            } else {
-                errorText.classList.remove("subscription-required", "mirror-inactive");
-                errorText.textContent = err.message || "Unable to load mirror contents.";
-            }
-            errorText.style.display = "block";
-        }
-        const loginContainer = document.getElementById("login_container");
-        const loginForm = document.getElementById("loadingText");
-        if (loginContainer) loginContainer.style.display = "flex";
-        if (loginForm) loginForm.style.display = "block";
-        hideViewerLoading();
-    });
-}
-
-function reloadMirrorContents(incomingContents) {
-    if (isReloading) return;
-    isReloading = true;
-    console.log("Starting mirror reload & restart sequence...");
-
-    // Immediately pause and release TV hardware video decoders
-    releaseMediaResources();
-
-    const fetchFreshPromise = (incomingContents && Array.isArray(incomingContents))
-        ? Promise.resolve(incomingContents)
-        : fetch(SERVER_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                mirror_id: savedMirrorId,
-                service: "login"
-            })
-        })
-            .then(res => res.json())
-            .then(data => {
-                if (data && data.transitions) mirrorTransitions = data.transitions;
-                return data.data || [];
-            })
-            .catch(err => {
-                console.error("Error fetching fresh contents on reload:", err);
-                return [];
-            });
-
-    fetchFreshPromise.then(contents => {
-        isReloading = false;
-        rawContents = (contents || []).filter(item => item && item.content_url && item.is_active !== false);
-        console.log(`Fetched ${rawContents.length} fresh content item(s) for mirror.`);
-
-        if (rawContents.length > 0) {
-            if (initialServerIndex !== undefined && rawContents.length > 0) {
-                currentIndex = initialServerIndex % rawContents.length;
-            } else {
-                currentIndex = 0;
-            }
-            startSlideshow();
-        } else {
-            showStandbyScreen();
-        }
-    });
-}
-
 function isIOSDevice() {
     return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -760,305 +552,30 @@ function enterFullscreen() {
     }
 }
 
-function startSlideshow() {
-    isSlideshowActive = true;
-    document.body.classList.add("slideshow-active", "hide-cursor");
-    enableKeepAwake();
-
-    const slideshowContainer = document.getElementById("slideshowContainer");
-    const login_container = document.getElementById("login_container");
-
-    if (login_container) login_container.style.display = "none";
-    if (slideshowContainer) slideshowContainer.style.display = "flex";
-
-    if (!rawContents || rawContents.length === 0) {
-        showStandbyScreen();
-        return;
-    }
-
-    if (initialServerIndex !== undefined && rawContents.length > 0) {
-        currentIndex = initialServerIndex % rawContents.length;
-    } else {
-        currentIndex = 0;
-    }
-
-    showCurrentFile(false);
-}
-
-function advanceNextSlide() {
-    if (!isSlideshowActive || isPaused || !rawContents || rawContents.length <= 1) return;
-    currentIndex = (currentIndex + 1) % rawContents.length;
-    showCurrentFile(true);
-}
-
-function reportActiveSlide(contentId, index) {
-    // In server-conductor mode, the server controls and knows the active slide.
-    // Client does not need to send update requests.
-}
-
 function setPlaybackState(targetState) {
-    const shouldPause = (targetState === "paused" || targetState === "pause");
+    const shouldPause = targetState === "paused" || targetState === "pause";
+    const wasPaused = isPaused;
+    isPaused = shouldPause;
+    const video = getSlideshowVideo();
+    if (!liveStreamUrl || !video) return;
+    video.autoplay = !shouldPause;
+
+    let indicator = document.getElementById("mirror-pause-indicator");
     if (shouldPause) {
-        isPaused = true;
-        if (slideshowTimer) {
-            clearTimeout(slideshowTimer);
-            slideshowTimer = null;
-        }
-
-        const vidEl = getSlideshowVideo();
-        if (vidEl && vidEl.style.display !== "none") {
-            try { vidEl.pause(); } catch (e) { }
-        }
-
-        let pauseIndicator = document.getElementById("mirror-pause-indicator");
-        if (!pauseIndicator) {
-            pauseIndicator = document.createElement("div");
-            pauseIndicator.id = "mirror-pause-indicator";
-            pauseIndicator.innerHTML = `<div class="viewer-pause-card"><span class="viewer-pause-dot"></span><div><strong>Playback paused</strong><span>Resume this mirror from the ScreenPilot control panel.</span></div></div>`;
-            document.body.appendChild(pauseIndicator);
+        clearTimeout(streamStartupTimer);
+        streamStartupTimer = null;
+        video.pause();
+        if (!indicator) {
+            indicator = document.createElement("div");
+            indicator.id = "mirror-pause-indicator";
+            indicator.innerHTML = '<div class="viewer-pause-card"><strong>Playback paused</strong></div>';
+            document.body.appendChild(indicator);
         }
     } else {
-        const wasPaused = isPaused;
-        isPaused = false;
-
-        const pauseIndicator = document.getElementById("mirror-pause-indicator");
-        if (pauseIndicator) {
-            pauseIndicator.remove();
-        }
-
-        if (wasPaused && isSlideshowActive && rawContents.length > 0) {
-            const currentItem = rawContents[currentIndex];
-            const currentUrl = currentItem ? currentItem.content_url : "";
-            const isVideo = currentItem && ((currentItem.content_format && currentItem.content_format.toLowerCase().includes("video")) ||
-                /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(currentUrl));
-            const vidEl = getSlideshowVideo();
-
-            if (isVideo && vidEl && vidEl.style.display !== "none") {
-                vidEl.play().catch(() => { });
-            }
-        }
-    }
-}
-
-function preloadNextSlide() {
-    if (!rawContents || rawContents.length <= 1) return;
-    const nextIdx = (currentIndex + 1) % rawContents.length;
-    const nextItem = rawContents[nextIdx];
-    if (nextItem && nextItem.content_url) {
-        const isNextVideo = (nextItem.content_format && nextItem.content_format.toLowerCase().includes("video")) ||
-            /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(nextItem.content_url);
-        if (!isNextVideo) {
-            const preloader = new Image();
-            preloader.src = nextItem.content_url;
-        }
-    }
-}
-
-// Low-RAM Smart TV Engine: Switches between single <img> and single <video> with seamless zero-black-screen transitions
-function showCurrentFile(shouldBroadcast = true) {
-    if (!isSlideshowActive) return;
-
-    if (slideshowTimer) {
-        clearTimeout(slideshowTimer);
-        slideshowTimer = null;
-    }
-
-    if (!rawContents || rawContents.length === 0) {
-        releaseMediaResources();
-        showStandbyScreen();
-        return;
-    }
-
-    if (currentIndex >= rawContents.length) {
-        currentIndex = 0;
-    }
-
-    const currentItem = rawContents[currentIndex];
-    if (!currentItem || !currentItem.content_url) {
-        // Keep the current frame until the server publishes a valid next item.
-        return;
-    }
-
-    const currentUrl = currentItem.content_url;
-    const isVideo = (currentItem.content_format && currentItem.content_format.toLowerCase().includes("video")) ||
-        /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(currentUrl);
-
-    const activeCid = currentItem._id || currentItem.id;
-    if (shouldBroadcast) {
-        reportActiveSlide(activeCid, currentIndex);
-    }
-
-    // Match transition between previousContentId and activeCid
-    let transitionEffect = null;
-    if (previousContentId && activeCid && String(previousContentId) !== String(activeCid)) {
-        const match = (mirrorTransitions || []).find(t =>
-            String(t.left_content_id) === String(previousContentId) &&
-            String(t.right_content_id) === String(activeCid)
-        );
-        if (match && match.transition_id && match.transition_id !== 'none') {
-            transitionEffect = match.transition_id; // 'fade' | 'slide' | 'zoom'
-        }
-    }
-    previousContentId = activeCid;
-
-    // Preload next upcoming slide to eliminate network lag transitions
-    preloadNextSlide();
-
-    const imgEl = getSlideshowImage();
-    const vidEl = getSlideshowVideo();
-
-    if (isVideo) {
-        pauseKeepAwakeMedia();
-        requestScreenWakeLock();
-
-        if (vidEl) {
-            vidEl.onended = null;
-            vidEl.onerror = null;
-            vidEl.onplaying = null;
-            vidEl.onloadeddata = null;
-
-            try {
-                vidEl.pause();
-            } catch (e) { }
-
-            // If video is not already loaded/buffered for this URL, show loading screen
-            const isAlreadyLoaded = vidEl.src === currentUrl && vidEl.readyState >= 3;
-            if (!isAlreadyLoaded) {
-                showViewerLoading(DEFAULT_LOADING_TEXT);
-            }
-
-            // Seamless transition: Keep the previous image visible until the video has decoded its first frame!
-            let videoStarted = false;
-            const onVideoStarted = () => {
-                if (videoStarted) return;
-                videoStarted = true;
-                hideViewerLoading();
-                applyTransitionEffect(vidEl, transitionEffect);
-                vidEl.style.display = "block";
-                vidEl.style.zIndex = "2";
-                if (imgEl && imgEl.style.display !== "none") {
-                    imgEl.onload = null;
-                    imgEl.onerror = null;
-                    imgEl.removeAttribute("src");
-                    imgEl.style.display = "none";
-                    imgEl.style.zIndex = "1";
-                }
-            };
-
-            vidEl.onplaying = onVideoStarted;
-            vidEl.onloadeddata = onVideoStarted;
-            vidEl.onloadedmetadata = () => {
-                const duration = Number(vidEl.duration);
-                if (savedMirrorId && activeCid && Number.isFinite(duration) && duration > 0) {
-                    fetch(SERVER_URL, {
-                        method: "POST", headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ service: "ReportContentDuration", mirror_id: savedMirrorId, content_id: activeCid, duration })
-                    }).catch(() => { });
-                }
-            };
-            // Safety watchdog: ensure previous image is hidden if video started silently
-            setTimeout(onVideoStarted, 2500);
-
-            const handleVideoNext = () => {
-                if (vidEl) {
-                    try { vidEl.pause(); } catch (e) { }
-                }
-                advanceNextSlide();
-            };
-
-            vidEl.onended = handleVideoNext;
-
-            if (rawContents.length > 1) {
-                const vidDuration = Number(currentItem.duration) || 10;
-                slideshowTimer = setTimeout(advanceNextSlide, Math.max(3, vidDuration + 2) * 1000);
-            }
-
-            // Handle Smart TV codec or network stall errors safely without black screen freeze
-            vidEl.onerror = (e) => {
-                console.warn("[Smart TV Video] Video decode/network error:", e);
-                hideViewerLoading();
-                // Fail-safe: if the video errors on TV, hold final/previous frame or notify
-                try {
-                    const mediaErr = vidEl.error;
-                    if (mediaErr) {
-                        console.warn("[Smart TV Video] Error code:", mediaErr.code, mediaErr.message);
-                    }
-                } catch (_) { }
-            };
-
-            vidEl.src = currentUrl;
-
-            // If no previous image was displayed (e.g. boot-up), reveal video immediately
-            if (!imgEl || imgEl.style.display === "none") {
-                vidEl.style.display = "block";
-                vidEl.style.zIndex = "2";
-            }
-
-            if (isPaused) {
-                vidEl.pause();
-            } else {
-                const playPromise = vidEl.play();
-                if (playPromise !== undefined) {
-                    playPromise.catch((err) => {
-                        console.warn("[Smart TV Video] Autoplay blocked or error:", err);
-                    });
-                }
-            }
-        }
-    } else {
-        // Showing photo: Ensure keep-awake video is active to prevent TV screensaver
-        startKeepAwakeMedia();
-        requestScreenWakeLock();
-
-        // Seamless transition: Preload the image in memory before swapping so there is zero black flash
-        const imgPreloader = new Image();
-        let imageProcessed = false;
-
-        const showLoadedImage = () => {
-            if (imageProcessed) return;
-            imageProcessed = true;
-            hideViewerLoading();
-
-            if (!isSlideshowActive || isPaused) return;
-
-            if (imgEl) {
-                applyTransitionEffect(imgEl, transitionEffect);
-                imgEl.src = currentUrl;
-                imgEl.style.display = "block";
-                imgEl.style.zIndex = "2";
-            }
-
-            // Immediately free video hardware decoder and video buffer from TV firmware
-            if (vidEl) {
-                try {
-                    vidEl.pause();
-                    vidEl.onended = null;
-                    vidEl.onerror = null;
-                    vidEl.onplaying = null;
-                    vidEl.onloadeddata = null;
-                    vidEl.removeAttribute("src");
-                    // Do NOT call vidEl.load() with an empty src - causes native WebKit segfault on Smart TVs
-                } catch (e) { }
-                vidEl.style.display = "none";
-                vidEl.style.zIndex = "1";
-            }
-            // Client auto-advance fallback timer: Ensures mirror always cycles content smoothly
-            // even if MQTT broker is disconnected or delayed.
-            if (rawContents.length > 1) {
-                const photoDuration = Math.max(2, Number(currentItem.duration) || mirrorPhotoDuration || 5);
-                slideshowTimer = setTimeout(advanceNextSlide, photoDuration * 1000);
-            }
-        };
-
-        imgPreloader.onload = showLoadedImage;
-        imgPreloader.onerror = showLoadedImage;
-        imgPreloader.src = currentUrl;
-
-        // If the image is not already in memory/browser cache, show loading screen
-        if (!imgPreloader.complete) {
-            showViewerLoading(DEFAULT_LOADING_TEXT);
-        } else {
-            showLoadedImage();
+        if (indicator) indicator.remove();
+        if (wasPaused) {
+            const play = video.play();
+            if (play) play.catch(() => {});
         }
     }
 }
@@ -1133,32 +650,3 @@ setInterval(() => {
         window.location.reload();
     }
 }, 30 * 60 * 1000);
-
-// Periodic playlist sync watchdog: ensures any new media uploaded or changed from web app
-// is detected and loaded within seconds even on network hiccups or packet drops.
-setInterval(() => {
-    if (!savedMirrorId || !isSlideshowActive) return;
-    fetch(SERVER_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            service: "CheckMirrorUpdate",
-            mirror_id: savedMirrorId
-        })
-    })
-    .then(r => r.json())
-    .then(data => {
-        if (data && data.status_code === 200) {
-            if (data.transitions) mirrorTransitions = data.transitions;
-            const incomingRefresh = Number(data.last_refresh_timestamp || 0);
-            const freshItems = data.data || [];
-            if (incomingRefresh > lastKnownTimestamp) {
-                lastKnownTimestamp = incomingRefresh;
-                reloadMirrorContents(freshItems);
-            } else if (Array.isArray(freshItems) && freshItems.length !== rawContents.length) {
-                reloadMirrorContents(freshItems);
-            }
-        }
-    })
-    .catch(() => {});
-}, 10000);

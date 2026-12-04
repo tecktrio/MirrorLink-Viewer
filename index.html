@@ -42,7 +42,6 @@
 
     <!-- Full-screen presentation container for active images and videos -->
     <div id="slideshowContainer" onclick="enterFullscreen()">
-        <img id="slideshowImage" alt="Display Media" style="display: none;" />
         <video id="slideshowVideo" muted playsinline webkit-playsinline preload="metadata"
             style="display: none;"></video>
     </div>
@@ -102,15 +101,9 @@
         Built By <strong>Bigburry Hypersystems LLP</strong>
     </div>
 
-    <script src="mqtt.min.js"></script>
-    <script>
-        // Set this to your MQTT broker's browser WebSocket endpoint.
-        // Example: window.MIRRORLINK_MQTT_URL = "wss://mqtt.example.com:9001/mqtt";
-        window.MIRRORLINK_MQTT_URL = window.MIRRORLINK_MQTT_URL || "wss://screenpilot.bigburry.com/mqtt";
-        window.MIRRORLINK_MQTT_OPTIONS = window.MIRRORLINK_MQTT_OPTIONS || {};
-    </script>
     <script src="qrcode.min.js"></script>
-    <script src="index.js?v=pairing"></script>
+    <script src="hls.light.min.js"></script>
+    <script src="index.js?v=hls-only"></script>
     <script>
         // Observe error div text changes to toggle visibility cleanly
         const errEl = document.getElementById('error');
