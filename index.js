@@ -222,7 +222,8 @@ function applyLiveStream(stream, playbackState) {
     const video = getSlideshowVideo();
     if (!video) return;
     const nativeHls = video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("application/x-mpegURL");
-    if (!nativeHls && !(window.Hls && window.Hls.isSupported())) {
+    const useBrowserHls = window.Hls && window.Hls.isSupported();
+    if (!nativeHls && !useBrowserHls) {
         showStandbyScreen("Live streaming unsupported");
         return;
     }
@@ -275,7 +276,7 @@ function applyLiveStream(stream, playbackState) {
     video.onloadedmetadata = startPlayback;
     isPaused = playbackState === "paused";
     video.autoplay = !isPaused;
-    if (nativeHls) {
+    if (!useBrowserHls) {
         video.src = stream.url;
         startPlayback();
     } else {
