@@ -1,4 +1,3 @@
-let savedMirrorName = "";
 let savedMirrorId = "";
 let isSlideshowActive = false;
 let isPaused = false;
@@ -10,37 +9,32 @@ let streamRetryAt = 0;
 let connectionGeneration = 0;
 
 const DEFAULT_LOADING_TEXT = "Hold On we are connecting this screen";
+const STATUS_DESCRIPTIONS = {
+    [DEFAULT_LOADING_TEXT]: "Playback starts when the stream is ready.",
+    "No active media assigned": "Publish media to this screen to start playback.",
+    "Preparing the live stream": "The stream will start automatically.",
+    "Live stream unavailable": "Check this screen in the control panel.",
+    "Getting your screen ready": "Playback will start automatically.",
+    "Live streaming unsupported": "Open this screen in a browser that supports HLS.",
+    "Reconnecting to the live stream": "Playback will retry automatically.",
+    "Subscription inactive": "Activate the subscription to resume playback.",
+    "Screen inactive": "Activate this screen in the control panel.",
+    "Waiting for the streaming server": "The connection will retry automatically.",
+    "Preparing pairing code…": "The QR code will appear here.",
+    "Pair this TV": "Scan this QR code from Screen Setup.",
+    "Waiting for the pairing server…": "The connection will retry automatically.",
+    "Playback paused": "Resume playback to continue.",
+    "Resuming playback…": "Waiting for the live feed.",
+};
 
-function showViewerLoading(title, subtitle) {
-    const el = document.getElementById("viewer_loading_screen");
-    if (!el) return;
-    el.classList.remove("hidden");
-    el.style.display = "flex";
-    const tEl = document.getElementById("viewer_loading_title");
-    if (tEl) {
-        tEl.textContent = title || DEFAULT_LOADING_TEXT;
-    }
-    const sEl = document.getElementById("viewer_loading_sub");
-    if (sEl) {
-        if (subtitle) {
-            sEl.textContent = subtitle;
-            sEl.style.display = "block";
-        } else {
-            sEl.textContent = "";
-            sEl.style.display = "none";
-        }
-    }
-}
-
-function hideViewerLoading() {
-    const el = document.getElementById("viewer_loading_screen");
-    if (!el) return;
-    el.classList.add("hidden");
-    setTimeout(() => {
-        if (el && el.classList.contains("hidden")) {
-            el.style.display = "none";
-        }
-    }, 450);
+function showViewerStatus(status, showQr = false) {
+    const message = document.getElementById("viewer_status_text");
+    const detail = document.getElementById("viewer_status_description");
+    const description = STATUS_DESCRIPTIONS[status] || "";
+    if (message.textContent !== status) message.textContent = status;
+    if (detail.textContent !== description) detail.textContent = description;
+    document.getElementById("pairing_qr").hidden = !showQr;
+    document.getElementById("viewer_status_screen").hidden = false;
 }
 
 const SERVER_URL = "https://screenpilot.bigburry.com/api/Mirror";
@@ -181,66 +175,12 @@ function enableKeepAwake() {
     }
 }
 
-function showStandbyScreen(title = "No media scheduled", detail = "Playback starts when scheduled media is ready.") {
-    hideViewerLoading();
+function showStandbyScreen(status = "No active media assigned") {
     stopLiveStream();
     isSlideshowActive = false;
     document.body.classList.remove("slideshow-active");
-
-    const loadingText = document.getElementById("loadingText");
-    const startBanner = document.getElementById("startBanner");
-    const loginContainer = document.getElementById("login_container");
-    const slideshowContainer = document.getElementById("slideshowContainer");
-
-    if (slideshowContainer) slideshowContainer.style.display = "none";
-    if (loginContainer) loginContainer.style.display = "flex";
-    if (loadingText) loadingText.style.display = "none";
-    if (startBanner) {
-        startBanner.innerHTML = `
-            <div class="ready-badge" style="border-color: rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.1); color: #60a5fa;">
-                <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;"></span>
-                <span>Connected to <strong>Mirror</strong></span>
-            </div>
-            <div class="viewer-standby-copy">
-                <p class="viewer-reason-title"></p>
-                <p class="viewer-reason-detail"></p>
-            </div>
-        `;
-        startBanner.querySelector("strong").textContent = savedMirrorName || "Mirror";
-        startBanner.querySelector(".viewer-reason-title").textContent = title;
-        startBanner.querySelector(".viewer-reason-detail").textContent = detail;
-        startBanner.style.display = "block";
-    }
-}
-
-function showSubscriptionInactiveScreen() {
-    showStandbyScreen();
-    const startBanner = document.getElementById("startBanner");
-    if (!startBanner) return;
-    startBanner.innerHTML = `
-        <div class="viewer-reason-card">
-            <span class="viewer-reason-kicker">MIRRORLINK ACCOUNT</span>
-            <h2>Subscription inactive</h2>
-            <p>This display stopped receiving content because the account subscription is inactive or was not found.</p>
-            <ol><li>Sign in to the control panel using the account that owns this mirror.</li><li>Open Pricing and activate the ScreenPilot subscription.</li><li>Return here and reconnect the display.</li></ol>
-            <a href="https://screenpilot.bigburry.com/login?next=%2Fpricing" target="_blank" rel="noopener noreferrer">Open control panel <span aria-hidden="true">↗</span></a>
-        </div>`;
-    startBanner.style.display = "block";
-}
-
-function showMirrorInactiveScreen() {
-    showStandbyScreen();
-    const startBanner = document.getElementById("startBanner");
-    if (!startBanner) return;
-    startBanner.innerHTML = `
-        <div class="viewer-reason-card">
-            <span class="viewer-reason-kicker">DISPLAY STATUS</span>
-            <h2>Mirror inactive</h2>
-            <p>This mirror has been marked inactive, so it cannot receive or play content.</p>
-            <ol><li>Sign in to the ScreenPilot control panel.</li><li>Ask the account administrator to reactivate this mirror.</li><li>Reconnect the display after it has been reactivated.</li></ol>
-            <a href="https://screenpilot.bigburry.com/login?next=%2Fmanage_mirrors" target="_blank" rel="noopener noreferrer">Open control panel <span aria-hidden="true">↗</span></a>
-        </div>`;
-    startBanner.style.display = "block";
+    document.getElementById("slideshowContainer").style.display = "none";
+    showViewerStatus(status);
 }
 
 function viewerRequest(payload) {
@@ -256,8 +196,6 @@ function stopLiveStream() {
     streamStartupTimer = null;
     if (!liveStreamUrl) return;
     liveStreamUrl = null;
-    const indicator = document.getElementById("mirror-pause-indicator");
-    if (indicator) indicator.remove();
     const video = getSlideshowVideo();
     video.onplaying = null;
     video.onloadeddata = null;
@@ -274,9 +212,9 @@ function stopLiveStream() {
 function applyLiveStream(stream, playbackState) {
     if (!stream || !stream.url) {
         if (stream && stream.state === "empty") showStandbyScreen();
-        else if (stream && stream.state === "preparing") showStandbyScreen("Preparing the live stream", "Playback starts automatically when the feed is ready.");
-        else if (stream && stream.state === "error") showStandbyScreen("Live stream unavailable", "The server will retry the current timeline.");
-        else showStandbyScreen("Waiting for the streaming worker", "The display will connect when the server publishes a feed.");
+        else if (stream && stream.state === "preparing") showStandbyScreen("Preparing the live stream");
+        else if (stream && stream.state === "error") showStandbyScreen("Live stream unavailable");
+        else showStandbyScreen("Getting your screen ready");
         return;
     }
     if (Date.now() < streamRetryAt) return;
@@ -285,7 +223,7 @@ function applyLiveStream(stream, playbackState) {
     if (!video) return;
     const nativeHls = video.canPlayType("application/vnd.apple.mpegurl") || video.canPlayType("application/x-mpegURL");
     if (!nativeHls && !(window.Hls && window.Hls.isSupported())) {
-        showStandbyScreen("Live streaming unsupported", "Open this screen in a browser that supports HLS.");
+        showStandbyScreen("Live streaming unsupported");
         return;
     }
     if (liveStreamUrl === stream.url) {
@@ -298,7 +236,7 @@ function applyLiveStream(stream, playbackState) {
     liveStreamUrl = stream.url;
     isSlideshowActive = true;
     document.body.classList.add("slideshow-active", "hide-cursor");
-    document.getElementById("login_container").style.display = "none";
+    showViewerStatus(DEFAULT_LOADING_TEXT);
     document.getElementById("slideshowContainer").style.display = "flex";
     video.style.display = "block";
     requestScreenWakeLock();
@@ -306,7 +244,7 @@ function applyLiveStream(stream, playbackState) {
     function reconnect() {
         if (liveStreamUrl !== stream.url) return;
         streamRetryAt = Date.now() + 5000;
-        showStandbyScreen("Reconnecting to the live stream", "The display will retry automatically.");
+        showStandbyScreen("Reconnecting to the live stream");
     }
 
     function watchBuffering() {
@@ -316,7 +254,7 @@ function applyLiveStream(stream, playbackState) {
     video.onplaying = () => {
         clearTimeout(streamStartupTimer);
         streamStartupTimer = null;
-        hideViewerLoading();
+        if (!isPaused) document.getElementById("viewer_status_screen").hidden = true;
     };
     video.onwaiting = watchBuffering;
     video.onerror = reconnect;
@@ -352,8 +290,7 @@ function applyLiveStream(stream, playbackState) {
         browserHlsPlayer.attachMedia(video);
     }
     setPlaybackState(playbackState || "playing");
-    if (isPaused) hideViewerLoading();
-    else watchBuffering();
+    if (!isPaused) watchBuffering();
     return true;
 }
 
@@ -363,9 +300,7 @@ function startViewerConnection(mirrorId) {
     stopLiveStream();
     streamRetryAt = 0;
     savedMirrorId = mirrorId;
-    savedMirrorName = "";
-    document.getElementById("pairing_panel").hidden = true;
-    showViewerLoading(DEFAULT_LOADING_TEXT);
+    showViewerStatus(DEFAULT_LOADING_TEXT);
 
     const refresh = async (initial) => {
         let refreshDelay = 5000;
@@ -375,16 +310,15 @@ function startViewerConnection(mirrorId) {
             if (response.ok) {
                 const data = await response.json();
                 if (generation !== connectionGeneration) return;
-                savedMirrorName = data.mirror_name || savedMirrorName;
                 saveMirrorId(mirrorId);
                 applyLiveStream(data.stream, data.playback_state);
                 if (data.stream && data.stream.state === "preparing" && !data.stream.url) refreshDelay = 1500;
             } else if (response.status === 402) {
-                showSubscriptionInactiveScreen();
+                showStandbyScreen("Subscription inactive");
             } else if (response.status === 423) {
-                showMirrorInactiveScreen();
+                showStandbyScreen("Screen inactive");
             } else if (response.status === 410) {
-                showStandbyScreen("Live stream unavailable", "This screen does not have an HLS feed.");
+                showStandbyScreen("Live stream unavailable");
                 return;
             } else if (response.status === 404) {
                 stopLiveStream();
@@ -396,11 +330,11 @@ function startViewerConnection(mirrorId) {
                 showPairingCode();
                 return;
             } else if (!liveStreamUrl) {
-                showStandbyScreen("Waiting for the streaming server", "The display will retry automatically.");
+                showStandbyScreen("Waiting for the streaming server");
             }
         } catch (error) {
             if (generation === connectionGeneration && !liveStreamUrl) {
-                showStandbyScreen("Waiting for the streaming server", "The display will retry automatically.");
+                showStandbyScreen("Waiting for the streaming server");
             }
         }
         if (generation === connectionGeneration) streamPollTimer = setTimeout(() => refresh(false), refreshDelay);
@@ -415,17 +349,8 @@ function saveMirrorId(mirrorId) {
 }
 
 async function showPairingCode() {
-    hideViewerLoading();
-    document.getElementById("login_container").style.display = "flex";
-    document.getElementById("loadingText").style.display = "block";
-    document.getElementById("startBanner").style.display = "none";
-    document.getElementById("error").textContent = "";
-    const panel = document.getElementById("pairing_panel");
     const qr = document.getElementById("pairing_qr");
-    const status = document.getElementById("pairing_status");
-    panel.hidden = false;
-    qr.hidden = true;
-    status.textContent = "Preparing a pairing code…";
+    showViewerStatus("Preparing pairing code…");
 
     try {
         let previous = {};
@@ -449,9 +374,15 @@ async function showPairingCode() {
         for (let index = 0; index < payload.length; index++) {
             bytes[index] = payload.charCodeAt(index);
         }
-        await window.ScreenPilotQRCode.toCanvas(qr, [{ data: bytes, mode: "byte" }], { width: 260 });
-        qr.hidden = false;
-        status.textContent = "In ScreenPilot, open Screen Setup, select a screen, and choose Pair TV.";
+        const segments = [{ data: bytes, mode: "byte" }];
+        const margin = 4;
+        const qrCode = window.ScreenPilotQRCode;
+        const moduleCount = qrCode.create(segments).modules.size;
+        await qrCode.toCanvas(qr, segments, { width: 260, margin });
+        // Align the visible modules while keeping the QR quiet zone intact.
+        const offset = (100 * margin) / (moduleCount + 2 * margin);
+        qr.style.setProperty("--pairing-qr-offset", `${offset}%`);
+        showViewerStatus("Pair this TV", true);
 
         while (true) {
             const check = await viewerRequest({ service: "PairingStatus", code, viewer_key }).catch(() => null);
@@ -468,8 +399,7 @@ async function showPairingCode() {
         }
         setTimeout(showPairingCode, 0);
     } catch (err) {
-        qr.hidden = true;
-        status.textContent = "Could not reach ScreenPilot. Retrying…";
+        showViewerStatus("Waiting for the pairing server…");
         setTimeout(showPairingCode, 5000);
     }
 }
@@ -573,23 +503,15 @@ function setPlaybackState(targetState) {
     if (!liveStreamUrl || !video) return;
     video.autoplay = !shouldPause;
 
-    let indicator = document.getElementById("mirror-pause-indicator");
     if (shouldPause) {
         clearTimeout(streamStartupTimer);
         streamStartupTimer = null;
         video.pause();
-        if (!indicator) {
-            indicator = document.createElement("div");
-            indicator.id = "mirror-pause-indicator";
-            indicator.innerHTML = '<div class="viewer-pause-card"><strong>Playback paused</strong></div>';
-            document.body.appendChild(indicator);
-        }
-    } else {
-        if (indicator) indicator.remove();
-        if (wasPaused) {
-            const play = video.play();
-            if (play) play.catch(() => {});
-        }
+        showViewerStatus("Playback paused");
+    } else if (wasPaused) {
+        showViewerStatus("Resuming playback…");
+        const play = video.play();
+        if (play) play.catch(() => {});
     }
 }
 

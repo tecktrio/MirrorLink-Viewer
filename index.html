@@ -10,8 +10,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="ScreenPilot" />
     <link rel="apple-touch-icon" href="logo.png" />
-    <meta name="theme-color" content="#000000" />
-    <link rel="stylesheet" href="index.css?v=pairing" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="stylesheet" href="index.css?v=status-align" />
     <title>ScreenPilot Display | Signage Viewer</title>
     <script>
         // Auto-cleanup legacy service workers and bloated IndexedDB that crash TV memory on boot
@@ -31,100 +31,25 @@
 </head>
 
 <body>
-    <!-- Premium White Loading Screen with Smooth Circle Spinner -->
-    <div id="viewer_loading_screen" class="viewer-loading-screen">
-        <div class="viewer-loading-content">
-            <div class="brand-logo-wrap">
-                <img src="logo.png" alt="ScreenPilot" class="brand-logo" />
-            </div>
-            <div class="viewer-circle-spinner" aria-hidden="true"></div>
-            <p id="viewer_loading_title" class="viewer-loading-title">Hold On we are connecting this screen</p>
-            <p id="viewer_loading_sub" class="viewer-loading-sub" style="display: none;"></p>
-        </div>
-    </div>
-
-    <!-- Full-screen live player -->
     <div id="slideshowContainer" onclick="enterFullscreen()">
         <video id="slideshowVideo" muted playsinline webkit-playsinline preload="auto"
             style="display: none;"></video>
     </div>
 
-    <!-- Login & Standby HUD (hidden by default when loading direct mirror stream) -->
-    <div id="login_container" style="display: none;">
-        <div id="container">
-            <!-- Brand Header -->
-            <div class="brand-header">
-                <div class="brand-logo-wrap">
-                    <img src="logo.png" alt="ScreenPilot" class="brand-logo" />
-                </div>
-                <div class="brand-badge">
-                    <span class="status-dot"></span>
-                    <span>Display Client v2.0</span>
-                </div>
-                <p class="brand-subtitle">Smart Digital Signage &amp; High-Definition Screen Controller</p>
+    <section id="viewer_status_screen" class="viewer-status-screen">
+        <div class="viewer-status-content">
+            <img class="viewer-status-logo" src="logo.png" alt="ScreenPilot" />
+            <div class="viewer-status-copy" role="status">
+                <p id="viewer_status_text">Hold On we are connecting this screen</p>
+                <p id="viewer_status_description">Playback starts when the stream is ready.</p>
             </div>
-
-            <!-- Ready / Start Banner (hidden by default until content loads) -->
-            <div id="startBanner" style="display: none;">
-                <div class="ready-badge">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                        <polyline points="22 4 12 14.01 9 11.01"></polyline>
-                    </svg>
-                    <span>Media Loaded &amp; Ready</span>
-                </div>
-                <button onclick="enterFullscreen(); startSlideshow();" id="startButton"
-                    class="action-button start-button">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                        <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                    </svg>
-                    <span>Launch Full-Screen Presentation</span>
-                </button>
-            </div>
-
-            <div id="loadingText" class="auth-form">
-                <div id="error" class="error-banner" style="display: none;"></div>
-                <section id="pairing_panel" hidden>
-                    <h1>Pair this TV</h1>
-                    <canvas id="pairing_qr" role="img" aria-label="ScreenPilot pairing QR code" hidden></canvas>
-                    <p id="pairing_status" role="status"></p>
-                </section>
-            </div>
-
-            <div class="footer-meta">
-                <span>Managed securely via ScreenPilot Cloud</span>
-            </div>
+            <canvas id="pairing_qr" role="img" aria-label="ScreenPilot pairing QR code" hidden></canvas>
         </div>
-    </div>
-
-    <div id="viewer-watermark" aria-label="Built by Bigburry Hypersystems LLP">
-        Built By <strong>Bigburry Hypersystems LLP</strong>
-    </div>
+    </section>
 
     <script src="qrcode.min.js"></script>
     <script src="hls.light.min.js"></script>
-    <script src="index.js?v=live-connection"></script>
-    <script>
-        // Observe error div text changes to toggle visibility cleanly
-        const errEl = document.getElementById('error');
-        if (errEl) {
-            const observer = new MutationObserver(() => {
-                errEl.style.display = errEl.innerText.trim() ? 'block' : 'none';
-            });
-            observer.observe(errEl, { childList: true, characterData: true, subtree: true });
-        }
-        // Observe startButton display changes to toggle startBanner visibility
-        const startBtn = document.getElementById('startButton');
-        const startBanner = document.getElementById('startBanner');
-        if (startBtn && startBanner) {
-            const btnObserver = new MutationObserver(() => {
-                if (startBtn.style.display !== 'none') {
-                    startBanner.style.display = 'block';
-                }
-            });
-            btnObserver.observe(startBtn, { attributes: true, attributeFilter: ['style'] });
-        }
-    </script>
+    <script src="index.js?v=status-copy"></script>
 </body>
 
 </html>
