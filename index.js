@@ -338,7 +338,10 @@ function startViewerConnection(mirrorId) {
                 showStandbyScreen("Waiting for the streaming server");
             }
         }
-        if (generation === connectionGeneration) streamPollTimer = setTimeout(() => refresh(false), refreshDelay);
+        if (generation === connectionGeneration) {
+            const jitter = Math.random() * refreshDelay * 0.2;
+            streamPollTimer = setTimeout(() => refresh(false), refreshDelay + jitter);
+        }
     };
     refresh(true);
 }
