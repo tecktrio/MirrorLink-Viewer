@@ -42,6 +42,82 @@ const DEMO_MIRROR_ID = "demo_screen_mock_id";
 const MIRROR_ID_PATTERN = /^[a-f0-9]{24}$/i;
 const SAVED_MIRROR_KEY = "mirror_saved_id";
 const PAIRING_SESSION_KEY = "screenpilot_pairing_session";
+var tokenMode = false;
+var tokenClient = null;
+var mqttScript = null;
+
+function closeTokenDisplay() {
+    document.getElementById("tokenDisplay").hidden = true;
+    tokenMode = false;
+    if (tokenClient) {
+        tokenClient.end(true);
+        tokenClient = null;
+    }
+}
+
+function renderTokenDisplay(display) {
+    if (!display || !display.template) return;
+    if (!tokenMode) {
+        stopLiveStream();
+        tokenMode = true;
+        isSlideshowActive = false;
+        document.body.classList.remove("slideshow-active");
+        document.getElementById("slideshowContainer").style.display = "none";
+        requestScreenWakeLock();
+    }
+    var container = document.getElementById("tokenDisplay");
+    var number = document.getElementById("tokenNumber");
+    var text = String(display.number);
+    var size = Math.min(display.template.size, 94 / Math.max(1, text.length * 0.64));
+    container.style.backgroundColor = display.template.background;
+    number.style.color = display.template.foreground;
+    number.style.fontWeight = display.template.weight;
+    number.style.fontSize = size + "vmin";
+    if (number.textContent !== text) number.textContent = text;
+    container.hidden = false;
+    document.getElementById("viewer_status_screen").hidden = true;
+}
+
+function connectTokenMqtt(url, mirrorId, generation, refresh) {
+    if (!url || !/^wss?:\/\//i.test(url) || tokenClient) return;
+    function connect() {
+        if (generation !== connectionGeneration || !tokenMode || tokenClient || !window.mqtt) return;
+        var options = window.MIRRORLINK_MQTT_OPTIONS || {};
+        var topic = "mirror/" + mirrorId;
+        try {
+            var client = window.mqtt.connect(url, options);
+            tokenClient = client;
+            client.on("connect", function () {
+                if (tokenClient !== client || generation !== connectionGeneration) return;
+                client.subscribe(topic, { qos: 1 }, function (error) {
+                    if (!error && generation === connectionGeneration) refresh();
+                });
+            });
+            client.on("message", function (channel, payload) {
+                if (generation !== connectionGeneration || channel !== topic) return;
+                try {
+                    if (JSON.parse(payload.toString()).event === "token_updated") refresh();
+                } catch (error) {}
+            });
+            client.on("error", function () {});
+        } catch (error) {
+            tokenClient = null;
+        }
+    }
+    if (window.mqtt) {
+        connect();
+    } else if (!mqttScript) {
+        mqttScript = document.createElement("script");
+        mqttScript.src = "mqtt.min.js";
+        mqttScript.onload = connect;
+        mqttScript.onerror = function () {
+            if (mqttScript.parentNode) mqttScript.parentNode.removeChild(mqttScript);
+            mqttScript = null;
+        };
+        document.head.appendChild(mqttScript);
+    }
+}
+
 function getSlideshowVideo() {
     let vid = document.getElementById("slideshowVideo");
     if (!vid) {
@@ -167,6 +243,7 @@ function pauseKeepAwakeMedia() {
 
 function enableKeepAwake() {
     requestScreenWakeLock();
+    if (tokenMode) return;
     // Only start background keep-awake video if not already showing an active video slide
     const vidEl = getSlideshowVideo();
     const isPlayingSlideVideo = vidEl && vidEl.style.display !== "none" && !vidEl.paused;
@@ -176,6 +253,7 @@ function enableKeepAwake() {
 }
 
 function showStandbyScreen(status = "No active media assigned") {
+    closeTokenDisplay();
     stopLiveStream();
     isSlideshowActive = false;
     document.body.classList.remove("slideshow-active");
@@ -299,11 +377,24 @@ function startViewerConnection(mirrorId) {
     const generation = ++connectionGeneration;
     clearTimeout(streamPollTimer);
     stopLiveStream();
+    closeTokenDisplay();
     streamRetryAt = 0;
     savedMirrorId = mirrorId;
     showViewerStatus(DEFAULT_LOADING_TEXT);
 
+    var refreshing = false;
+    var refreshQueued = false;
+    function refreshOnTokenEvent() {
+        if (refreshing) {
+            refreshQueued = true;
+        } else {
+            clearTimeout(streamPollTimer);
+            refresh(false);
+        }
+    }
+
     const refresh = async (initial) => {
+        refreshing = true;
         let refreshDelay = 5000;
         try {
             const response = await viewerRequest({ service: initial ? "login" : "GetLiveStream", mirror_id: mirrorId });
@@ -312,7 +403,13 @@ function startViewerConnection(mirrorId) {
                 const data = await response.json();
                 if (generation !== connectionGeneration) return;
                 saveMirrorId(mirrorId);
-                applyLiveStream(data.stream, data.playback_state);
+                if (data.screen_type === "token") {
+                    renderTokenDisplay(data.token_display);
+                    connectTokenMqtt(window.MIRRORLINK_MQTT_URL || data.mqtt_url, mirrorId, generation, refreshOnTokenEvent);
+                } else {
+                    if (tokenMode) closeTokenDisplay();
+                    applyLiveStream(data.stream, data.playback_state);
+                }
                 if (data.stream && data.stream.state === "preparing" && !data.stream.url) refreshDelay = 1500;
             } else if (response.status === 402) {
                 showStandbyScreen("Subscription inactive");
@@ -322,6 +419,7 @@ function startViewerConnection(mirrorId) {
                 showStandbyScreen("Live stream unavailable");
                 return;
             } else if (response.status === 404) {
+                closeTokenDisplay();
                 stopLiveStream();
                 savedMirrorId = "";
                 try { localStorage.removeItem(SAVED_MIRROR_KEY); } catch (error) {}
@@ -330,15 +428,21 @@ function startViewerConnection(mirrorId) {
                 window.history.replaceState(null, "", url.href);
                 showPairingCode();
                 return;
-            } else if (!liveStreamUrl) {
+            } else if (!liveStreamUrl && !tokenMode) {
                 showStandbyScreen("Waiting for the streaming server");
             }
         } catch (error) {
-            if (generation === connectionGeneration && !liveStreamUrl) {
+            if (generation === connectionGeneration && !liveStreamUrl && !tokenMode) {
                 showStandbyScreen("Waiting for the streaming server");
             }
         }
+        refreshing = false;
         if (generation === connectionGeneration) {
+            if (refreshQueued) {
+                refreshQueued = false;
+                refresh(false);
+                return;
+            }
             const jitter = Math.random() * refreshDelay * 0.2;
             streamPollTimer = setTimeout(() => refresh(false), refreshDelay + jitter);
         }

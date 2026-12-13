@@ -972,3 +972,24 @@ body.slideshow-active #viewer-watermark { display: none; }
 @media (max-width: 520px) {
     .viewer-status-content { width: min(68vw, 280px); }
 }
+
+#tokenDisplay {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: #102519;
+}
+
+#tokenDisplay[hidden] { display: none; }
+
+#tokenNumber {
+    font-family: system-ui, Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
