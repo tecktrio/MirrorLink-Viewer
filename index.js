@@ -1,3 +1,4 @@
+var isFreeStreamer = false;
 let savedMirrorId = "";
 let isSlideshowActive = false;
 let isPaused = false;
@@ -23,6 +24,7 @@ const STATUS_DESCRIPTIONS = {
     "Preparing pairing code…": "The QR code will appear here.",
     "Pair this TV": "Scan this QR code from Screen Setup.",
     "Waiting for the pairing server…": "The connection will retry automatically.",
+    "FreeStreamer channel offline": "Playback will start when this channel goes live.",
     "Playback paused": "Resume playback to continue.",
     "Resuming playback…": "Waiting for the live feed.",
 };
@@ -173,6 +175,7 @@ let screenWakeLock = null;
 let keepAwakeVideoEl = null;
 
 function requestScreenWakeLock() {
+    if (isFreeStreamer) return;
     // 1. Standard W3C Screen Wake Lock API (Chrome, Safari iOS 16.4+, Android TV, modern webOS)
     if ('wakeLock' in navigator && typeof navigator.wakeLock.request === 'function') {
         try {
@@ -251,6 +254,7 @@ function pauseKeepAwakeMedia() {
 }
 
 function enableKeepAwake() {
+    if (isFreeStreamer) return;
     requestScreenWakeLock();
     if (tokenMode) return;
     // Only start background keep-awake video if not already showing an active video slide
@@ -521,8 +525,41 @@ async function showPairingCode() {
     }
 }
 
+function startFreeStreamer(category) {
+    isFreeStreamer = true;
+    document.body.classList.add("freestreamer");
+    if (window.self !== window.top) document.body.classList.add("freestreamer-embed");
+    document.title = "FreeStreamer | ScreenPilot";
+
+    function poll() {
+        viewerRequest({ service: "GetFreeStreamer", category: category }).then(function (response) {
+            if (response.status === 404) {
+                showStandbyScreen("FreeStreamer channel offline");
+                return;
+            }
+            if (!response.ok) throw new Error("FreeStreamer request failed");
+            return response.json().then(function (data) {
+                if (data.stream && data.stream.url) {
+                    applyLiveStream(data.stream, "playing");
+                } else {
+                    showStandbyScreen("Preparing the live stream");
+                }
+            });
+        }).catch(function () {
+            if (!liveStreamUrl) showStandbyScreen("Waiting for the streaming server");
+        }).then(function () {
+            streamPollTimer = setTimeout(poll, liveStreamUrl ? 15000 : 5000);
+        });
+    }
+    poll();
+}
+
 function initAutoConnect() {
     const url = new URL(window.location.href);
+    if (url.searchParams.has("freestreamer")) {
+        startFreeStreamer(url.searchParams.get("freestreamer"));
+        return;
+    }
     const linkedId = url.searchParams.get("mirror_id");
     if (linkedId === DEMO_MIRROR_ID || MIRROR_ID_PATTERN.test(linkedId)) {
         startViewerConnection(linkedId);
@@ -557,12 +594,14 @@ function isStandaloneMode() {
 }
 
 function checkFullscreenKioskPrompt() {
+    if (isFreeStreamer) return;
     // Notch / fullscreen floating prompt disabled to keep presentation display completely clean
     const prompt = document.getElementById("kiosk-fullscreen-prompt");
     if (prompt) prompt.remove();
 }
 
 function enterFullscreen() {
+    if (isFreeStreamer) return;
     const docEl = document.documentElement;
     const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement);
     if (isFs || isStandaloneMode()) {
@@ -657,6 +696,7 @@ function setPlaybackState(targetState) {
 });
 
 document.addEventListener("keydown", (e) => {
+    if (isFreeStreamer) return;
     enableKeepAwake();
     if (isSlideshowActive) {
         enterFullscreen();

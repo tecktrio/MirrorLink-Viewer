@@ -1004,3 +1004,15 @@ body.slideshow-active #viewer-watermark { display: none; }
     text-align: center;
     overflow-wrap: break-word;
 }
+
+/* Let the embedding site supply a background while the public feed is offline. */
+body.freestreamer-embed,
+body.freestreamer-embed #slideshowContainer {
+    background: transparent;
+}
+body.freestreamer-embed .viewer-status-screen {
+    display: none;
+}
+body.freestreamer-embed {
+    pointer-events: none;
+}
