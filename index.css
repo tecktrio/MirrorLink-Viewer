@@ -980,10 +980,13 @@ body.slideshow-active #viewer-watermark { display: none; }
     bottom: 0;
     left: 0;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     background: #102519;
+    background-position: center;
+    background-repeat: no-repeat;
 }
 
 #tokenDisplay[hidden] { display: none; }
@@ -992,4 +995,12 @@ body.slideshow-active #viewer-watermark { display: none; }
     font-family: system-ui, Arial, sans-serif;
     font-variant-numeric: tabular-nums;
     line-height: 1;
+}
+
+#tokenCaption {
+    max-width: 94%;
+    margin-bottom: 2vmin;
+    font-size: 5vmin;
+    text-align: center;
+    overflow-wrap: break-word;
 }

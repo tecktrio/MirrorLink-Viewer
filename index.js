@@ -67,11 +67,20 @@ function renderTokenDisplay(display) {
     }
     var container = document.getElementById("tokenDisplay");
     var number = document.getElementById("tokenNumber");
+    var caption = document.getElementById("tokenCaption");
+    var style = display.template;
+    var fonts = { sans: "system-ui, Arial, sans-serif", serif: "Georgia, serif", mono: "'Courier New', monospace" };
     var text = String(display.number);
-    var size = Math.min(display.template.size, 94 / Math.max(1, text.length * 0.64));
-    container.style.backgroundColor = display.template.background;
-    number.style.color = display.template.foreground;
-    number.style.fontWeight = display.template.weight;
+    var size = Math.min(style.size, style.caption ? 72 : 90, 94 / Math.max(1, text.length * 0.64));
+    var image = style.background_image_url;
+    container.style.backgroundColor = style.background;
+    container.style.backgroundImage = image && /^https:\/\//i.test(image) ? "url(" + JSON.stringify(image) + ")" : "none";
+    container.style.backgroundSize = style.background_fit === "contain" ? "contain" : "cover";
+    container.style.color = style.foreground;
+    if (caption.textContent !== (style.caption || "")) caption.textContent = style.caption || "";
+    caption.hidden = !style.caption;
+    caption.style.fontFamily = number.style.fontFamily = fonts[style.font] || fonts.sans;
+    number.style.fontWeight = style.weight;
     number.style.fontSize = size + "vmin";
     if (number.textContent !== text) number.textContent = text;
     container.hidden = false;
